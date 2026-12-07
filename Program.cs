@@ -160,8 +160,12 @@ namespace VoskKimiBridge
             TopMost = true;
             StartPosition = FormStartPosition.Manual;
             Size = new Size(210, 62);
+            // Позиция: сохранённая пользователем (перетаскиванием), иначе
+            // правый нижний угол рабочей области.
             var area = (Screen.PrimaryScreen ?? Screen.AllScreens[0]).WorkingArea;
-            Location = new Point(area.Right - Width - 12, area.Bottom - Height - 12);
+            Location = LoadButtonPosition() ?? new Point(area.Right - Width - 12, area.Bottom - Height - 12);
+            _loadingPos = false;
+            Move += (_, _) => { if (!_loadingPos) SaveButtonPosition(); };
 
             _micButton = new Button
             {
@@ -210,20 +214,47 @@ namespace VoskKimiBridge
             });
         }
 
-        private void KeepOnTop()
+        // === Позиция кнопки: запоминаем, куда пользователь её перетащил ===
+        // Храним в %USERPROFILE%\vosk-kimi\button-pos.txt ("x;y").
+        // Если сохранённая позиция вне всех экранов (смена мониторов) —
+        // игнорируем, кнопка встанет в угол по умолчанию.
+        private bool _loadingPos;
+
+        private static string ButtonPosPath => Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+            "vosk-kimi", "button-pos.txt");
+
+        private Point? LoadButtonPosition()
         {
-            if (IsDisposed || Disposing) return;
-            // Защита от «уезжания» кнопки: после смены разрешения,
-            // подключения RDP или мониторов окно может оказаться вне
-            // рабочей области или под панелью задач — возвращаем в угол.
-            var area = (Screen.PrimaryScreen ?? Screen.AllScreens[0]).WorkingArea;
-            bool inside = Left >= area.Left && Top >= area.Top
-                       && Left + Width <= area.Right && Top + Height <= area.Bottom;
-            if (!inside)
+            try
             {
-                Location = new Point(area.Right - Width - 12, area.Bottom - Height - 12);
-                Program.Log($"Кнопка возвращена в угол экрана: {Location.X},{Location.Y}");
+                var parts = File.ReadAllText(ButtonPosPath).Split(';');
+                if (parts.Length == 2
+                    && int.TryParse(parts[0], out int x)
+                    && int.TryParse(parts[1], out int y))
+                {
+                    var vs = SystemInformation.VirtualScreen;
+                    if (x >= vs.Left && y >= vs.Top && x < vs.Right && y < vs.Bottom)
+                    {
+                        _loadingPos = true; // Move при установке Location не пишет файл
+                        return new Point(x, y);
+                    }
+                }
             }
+            catch { }
+            return null;
+        }
+
+        private void SaveButtonPosition()
+        {
+            if (IsDisposed || Disposing || WindowState != FormWindowState.Normal) return;
+            try { File.WriteAllText(ButtonPosPath, Left + ";" + Top); } catch { }
+        }
+
+        private void KeepOnTop()        {
+            if (IsDisposed || Disposing) return;
+            // Только поверх остальных окон. Позицию не трогаем —
+            // пользователь сам перетаскивает кнопку, место запоминается.
             SetWindowPos(Handle, HWND_TOPMOST, 0, 0, 0, 0,
                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
         }
