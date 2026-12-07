@@ -213,6 +213,17 @@ namespace VoskKimiBridge
         private void KeepOnTop()
         {
             if (IsDisposed || Disposing) return;
+            // Защита от «уезжания» кнопки: после смены разрешения,
+            // подключения RDP или мониторов окно может оказаться вне
+            // рабочей области или под панелью задач — возвращаем в угол.
+            var area = (Screen.PrimaryScreen ?? Screen.AllScreens[0]).WorkingArea;
+            bool inside = Left >= area.Left && Top >= area.Top
+                       && Left + Width <= area.Right && Top + Height <= area.Bottom;
+            if (!inside)
+            {
+                Location = new Point(area.Right - Width - 12, area.Bottom - Height - 12);
+                Program.Log($"Кнопка возвращена в угол экрана: {Location.X},{Location.Y}");
+            }
             SetWindowPos(Handle, HWND_TOPMOST, 0, 0, 0, 0,
                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
         }
