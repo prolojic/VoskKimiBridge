@@ -16,6 +16,12 @@
     <PackageReference Include="Whisper.net.Runtime" Version="1.9.1" />
   </ItemGroup>
 
+  <ItemGroup>
+    <Content Include="terms.json">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+  </ItemGroup>
+
   <!-- Нативные рантаймы Whisper (Vulcan-рантайм + CPU-фолбэк),
        лежат в репозитории, копируются в вывод рядом с exe. -->
   <ItemGroup>
