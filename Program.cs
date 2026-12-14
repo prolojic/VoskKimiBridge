@@ -472,18 +472,29 @@ namespace VoskKimiBridge
                     }
 
                     var prompt = BuildWhisperPrompt();
-                    var b = factory.CreateBuilder().WithLanguage("ru");
-                    if (!string.IsNullOrEmpty(prompt))
-                        b = b.WithPrompt(prompt);
-
-                    var sb = new StringBuilder();
-                    using (var proc = b.Build())
+                    string? text = null;
+                    try
                     {
-                        await foreach (var seg in proc.ProcessAsync(samples))
-                            sb.Append(seg.Text);
+                        text = await TranscribeWhisper(factory, samples, prompt);
+                    }
+                    catch (Exception ex1)
+                    {
+                        // Потеря Vulkan-контекста (смена разрешения/мониторов
+                        // обнуляет графический стек) ломает ВСЕ последующие
+                        // вызовы со старой фабрикой. Пересоздаём и повторяем.
+                        Program.Log($"ОШИБКА Whisper: {ex1.Message} — пересоздаю фабрику и пробую ещё раз.");
+                        var rebuilt = RebuildWhisperFactory();
+                        if (rebuilt != null)
+                            text = await TranscribeWhisper(rebuilt, samples, prompt);
                     }
 
-                    var text = sb.ToString().Trim();
+                    if (text == null)
+                    {
+                        Program.Log("Whisper не справился — фолбэк на Vosk.");
+                        BeginInvoke(() => TranscribeFallbackVosk(voskFinal));
+                        return;
+                    }
+
                     Program.Log($"Whisper распознал за {sw.Elapsed.TotalSeconds:F1} с: {text}");
 
                     if (IsWhisperHallucination(text))
@@ -499,11 +510,49 @@ namespace VoskKimiBridge
                 }
                 catch (Exception ex)
                 {
-                    Program.Log($"ОШИБКА Whisper: {ex.Message}");
+                    Program.Log($"ОШИБКА Whisper (повтор не удался): {ex.Message}");
                     BeginInvoke(() => TranscribeFallbackVosk(voskFinal));
                 }
                 finally { _whisperTranscribing = false; }
             });
+        }
+
+        // Один прогон Whisper по готовым сэмплам. Бросает исключение при
+        // сбое нативной части — вызывающий код решает, повторять ли.
+        private static async Task<string> TranscribeWhisper(WhisperFactory factory, float[] samples, string? prompt)
+        {
+            var b = factory.CreateBuilder().WithLanguage("ru");
+            if (!string.IsNullOrEmpty(prompt))
+                b = b.WithPrompt(prompt);
+            var sb = new StringBuilder();
+            using (var proc = b.Build())
+            {
+                await foreach (var seg in proc.ProcessAsync(samples))
+                    sb.Append(seg.Text);
+            }
+            return sb.ToString().Trim();
+        }
+
+        // Пересоздание фабрики Whisper после потери GPU-контекста.
+        // Синхронное: повторное распознавание ждёт готовой фабрики.
+        private WhisperFactory? RebuildWhisperFactory()
+        {
+            lock (_whisperLock)
+            {
+                try { _whisperFactory?.Dispose(); } catch { }
+                _whisperFactory = null;
+                try
+                {
+                    var sw = System.Diagnostics.Stopwatch.StartNew();
+                    _whisperFactory = WhisperFactory.FromPath(Program.WhisperModelPath);
+                    Program.Log($"Whisper пересоздан за {sw.Elapsed.TotalSeconds:F0} с, модель: {Path.GetFileName(Program.WhisperModelPath)}");
+                }
+                catch (Exception ex)
+                {
+                    Program.Log($"Whisper НЕ пересоздался: {ex.Message}");
+                }
+                return _whisperFactory;
+            }
         }
 
         // Типичные галлюцинации Whisper на тишине/музыке/шуме.
