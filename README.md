@@ -25,8 +25,11 @@
 - .NET 10 SDK: https://dotnet.microsoft.com/download/dotnet/10.0
 - Русская модель Vosk **vosk-model-ru-0.42** (~3,5 ГБ, не входит в репозиторий):
   скачать с https://alphacephei.com/vosk/models и распаковать архив.
-- Модель Whisper **ggml-large-v3.bin** (~3,0 ГБ, не входит в репозиторий):
-  скачать с https://huggingface.co/ggerganov/whisper.cpp/tree/main (файл `ggml-large-v3.bin`).
+- Модель Whisper **ggml-large-v3-turbo.bin** (~1,6 ГБ, предпочтительно —
+  влезает в видеокарты с 4 ГБ VRAM, по качеству ≈ large-v3):
+  скачать с https://huggingface.co/ggerganov/whisper.cpp/tree/main (файл `ggml-large-v3-turbo.bin`).
+- Полная модель **ggml-large-v3.bin** (~3,0 ГБ, опционально — нужна видеокарта
+  от ~6 ГБ VRAM, иначе распознавание падает по нехватке памяти): тот же источник.
 
 Пути к моделям ищутся в таком порядке (править код не нужно):
 
@@ -38,9 +41,11 @@
 
 1. Установить .NET 10 SDK.
 2. `git clone https://github.com/prolojic/VoskKimiBridge.git`
-3. Скачать обе модели (ссылки выше) и положить в `%USERPROFILE%\vosk-kimi\models\`:
+3. Скачать модели (ссылки выше) и положить в `%USERPROFILE%\vosk-kimi\models\`:
    - `vosk-model-ru-0.42\` (папка из архива);
-   - `ggml-large-v3.bin`.
+   - `ggml-large-v3-turbo.bin` (основная модель Whisper, ~1,6 ГБ);
+   - `ggml-large-v3.bin` — опционально, запасной вариант для видеокарт
+     от ~6 ГБ VRAM (turbo предпочитается всегда, если лежит рядом).
 4. Собрать:
 
    ```bat

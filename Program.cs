@@ -45,10 +45,30 @@ namespace VoskKimiBridge
             return preferred; // пусть упадёт с понятным исключением о пути
         }
 
+        // Whisper: предпочитаем компактную large-v3-turbo (1,6 ГБ).
+        // Полная large-v3 (3,1 ГБ) не влезает в 4 ГБ VRAM видеокарт
+        // типа AMD FirePro S9050 — модель грузится, но распознавание
+        // падает по нехватке памяти. Turbo по качеству ≈ large-v3.
+        private static string ResolveWhisperModelPath()
+        {
+            foreach (var name in new[] { "ggml-large-v3-turbo.bin", "ggml-large-v3.bin" })
+            {
+                var candidates = new[]
+                {
+                    @"C:\Users\vm1\vosk-kimi\models\" + name,
+                    Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+                                 "vosk-kimi", "models", name),
+                    Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "models", name),
+                };
+                foreach (var c in candidates)
+                    if (File.Exists(c)) return c;
+            }
+            return @"C:\Users\vm1\vosk-kimi\models\ggml-large-v3-turbo.bin";
+        }
+
         private static readonly string ModelPath =
             ResolveModelPath(@"C:\Users\vm1\vosk-kimi\models\vosk-model-ru-0.42", "vosk-model-ru-0.42");
-        internal static readonly string WhisperModelPath =
-            ResolveModelPath(@"C:\Users\vm1\vosk-kimi\models\ggml-large-v3.bin", "ggml-large-v3.bin");
+        internal static readonly string WhisperModelPath = ResolveWhisperModelPath();
         private static readonly string LogPath = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
             "vosk-kimi", "bridge.log");
@@ -204,7 +224,7 @@ namespace VoskKimiBridge
                         };
                         _whisperFactory = WhisperFactory.FromPath(Program.WhisperModelPath);
                     }
-                    Program.Log($"Whisper готов за {sw.Elapsed.TotalSeconds:F0} с, рантайм: {RuntimeOptions.LoadedLibrary}");
+                    Program.Log($"Whisper готов за {sw.Elapsed.TotalSeconds:F0} с, рантайм: {RuntimeOptions.LoadedLibrary}, модель: {Path.GetFileName(Program.WhisperModelPath)}");
                 }
                 catch (Exception ex)
                 {
