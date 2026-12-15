@@ -45,13 +45,14 @@ namespace VoskKimiBridge
             return preferred; // пусть упадёт с понятным исключением о пути
         }
 
-        // Whisper: предпочитаем компактную large-v3-turbo (1,6 ГБ).
-        // Полная large-v3 (3,1 ГБ) не влезает в 4 ГБ VRAM видеокарт
-        // типа AMD FirePro S9050 — модель грузится, но распознавание
-        // падает по нехватке памяти. Turbo по качеству ≈ large-v3.
+        // Whisper: предпочитаем полную large-v3 (максимальное качество,
+        // на картах от ~6 ГБ VRAM по скорости через Vulkan ≈ turbo).
+        // Компактная large-v3-turbo (1,6 ГБ) — запасной вариант для
+        // видеокарт с малой памятью (например 4 ГБ): грузится и работает,
+        // где полная модель падает по нехватке памяти.
         private static string ResolveWhisperModelPath()
         {
-            foreach (var name in new[] { "ggml-large-v3-turbo.bin", "ggml-large-v3.bin" })
+            foreach (var name in new[] { "ggml-large-v3.bin", "ggml-large-v3-turbo.bin" })
             {
                 var candidates = new[]
                 {
@@ -63,7 +64,7 @@ namespace VoskKimiBridge
                 foreach (var c in candidates)
                     if (File.Exists(c)) return c;
             }
-            return @"C:\Users\vm1\vosk-kimi\models\ggml-large-v3-turbo.bin";
+            return @"C:\Users\vm1\vosk-kimi\models\ggml-large-v3.bin";
         }
 
         private static readonly string ModelPath =
