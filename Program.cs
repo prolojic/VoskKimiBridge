@@ -417,15 +417,13 @@ namespace VoskKimiBridge
             // AcceptWaveform, когда мы освобождаем распознаватель.
             byte[] pcm;
             string? voskFinal = null;
-            string? voskJson = null;
             lock (_recLock)
             {
                 if (_recognizer != null)
                 {
                     try
                     {
-                        voskJson = _recognizer.FinalResult();
-                        voskFinal = ExtractText(voskJson);
+                        voskFinal = ExtractText(_recognizer.FinalResult());
                         if (!string.IsNullOrWhiteSpace(voskFinal))
                         {
                             _sessionHeardSpeech = true;
@@ -475,19 +473,10 @@ namespace VoskKimiBridge
                     }
 
                     var prompt = BuildWhisperPrompt();
-                    // Язык сессии определяем по уверенности русского Vosk:
-                    // уверенно слышит русские слова -> речь русская (пишем
-                    // по-русски); неразбериха -> скорее английская (пишем
-                    // по-английски, без перевода). Авто-детект Whisper на
-                    // русской речи ошибался и ПЕРЕВОДИЛ её на английский.
-                    var (confSum, wordCount) = VoskStats(voskJson);
-                    string lang = confSum >= 0.8 ? "ru" : "en";
-                    Program.Log($"Язык сессии: {lang} (Vosk: слов {wordCount}, сумм. уверенность {confSum:F2})");
-
                     string? text = null;
                     try
                     {
-                        text = await TranscribeWhisper(factory, samples, prompt, lang);
+                        text = await TranscribeWhisper(factory, samples, prompt);
                     }
                     catch (Exception ex1)
                     {
@@ -497,7 +486,7 @@ namespace VoskKimiBridge
                         Program.Log($"ОШИБКА Whisper: {ex1.Message} — пересоздаю фабрику и пробую ещё раз.");
                         var rebuilt = RebuildWhisperFactory();
                         if (rebuilt != null)
-                            text = await TranscribeWhisper(rebuilt, samples, prompt, lang);
+                            text = await TranscribeWhisper(rebuilt, samples, prompt);
                     }
 
                     if (text == null)
@@ -531,10 +520,20 @@ namespace VoskKimiBridge
 
         // Один прогон Whisper по готовым сэмплам. Бросает исключение при
         // сбое нативной части — вызывающий код решает, повторять ли.
-        // Язык задаём явно (см. определение по Vosk): русская речь пишется
+        // Язык определяем АКУСТИЧЕСКИ самим Whisper, ограничив кандидатов
+        // ru/en: надёжно и без сюрпризов полного авто-детекта (который на
+        // русской речи ошибался и переводил её). Русская речь пишется
         // по-русски, английская — по-английски, без перевода.
-        private static async Task<string> TranscribeWhisper(WhisperFactory factory, float[] samples, string? prompt, string lang)
+        private static async Task<string> TranscribeWhisper(WhisperFactory factory, float[] samples, string? prompt)
         {
+            string lang;
+            using (var detector = factory.CreateBuilder().Build())
+            {
+                var detection = detector.DetectLanguageWithProbability(samples, new[] { "ru", "en" });
+                lang = detection.language ?? "ru";
+                Program.Log($"Whisper определил язык: {lang} ({detection.probability:P0})");
+            }
+
             var b = factory.CreateBuilder().WithLanguage(lang);
             // Русский промпт (термины словаря) даём только для русских сессий.
             if (lang == "ru" && !string.IsNullOrEmpty(prompt))
@@ -780,33 +779,6 @@ namespace VoskKimiBridge
 
         // Сумма уверенностей и число слов из JSON результата Vosk
         // ({"result": [{"word": "...", "conf": 0.93}, ...], "text": "..."}).
-        // Используется для определения языка сессии.
-        private static (double confSum, int words) VoskStats(string? json)
-        {
-            try
-            {
-                if (string.IsNullOrEmpty(json)) return (0, 0);
-                using var doc = JsonDocument.Parse(json);
-                if (doc.RootElement.TryGetProperty("result", out var r)
-                    && r.ValueKind == JsonValueKind.Array)
-                {
-                    double s = 0; int n = 0;
-                    foreach (var w in r.EnumerateArray())
-                    {
-                        if (w.ValueKind == JsonValueKind.Object
-                            && w.TryGetProperty("conf", out var c))
-                        {
-                            s += c.GetDouble();
-                            n++;
-                        }
-                    }
-                    return (s, n);
-                }
-            }
-            catch { }
-            return (0, 0);
-        }
-
         private static string? ExtractText(string json)        {
             try
             {
