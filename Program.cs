@@ -520,9 +520,11 @@ namespace VoskKimiBridge
 
         // Один прогон Whisper по готовым сэмплам. Бросает исключение при
         // сбое нативной части — вызывающий код решает, повторять ли.
+        // Язык НЕ фиксируем: Whisper сам определяет язык аудио — русская
+        // речь пишется по-русски, английская — по-английски (без перевода).
         private static async Task<string> TranscribeWhisper(WhisperFactory factory, float[] samples, string? prompt)
         {
-            var b = factory.CreateBuilder().WithLanguage("ru");
+            var b = factory.CreateBuilder();
             if (!string.IsNullOrEmpty(prompt))
                 b = b.WithPrompt(prompt);
             var sb = new StringBuilder();
@@ -604,7 +606,9 @@ namespace VoskKimiBridge
                     .Distinct(StringComparer.OrdinalIgnoreCase)
                     .ToList();
                 if (vals.Count == 0) return "";
-                var p = "Техническое диктование на русском языке, речь идёт о программах, разработке и строительном ПО. Термины: "
+                // Без указания языка: фраза «на русском языке» мешала
+                // автоопределению и английская речь искажалась.
+                var p = "Техническая диктовка о программах, разработке и строительном ПО. Термины: "
                         + string.Join(", ", vals);
                 return p.Length > 1600 ? p.Substring(0, 1600) : p;
             }
