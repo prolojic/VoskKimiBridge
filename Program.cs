@@ -572,7 +572,8 @@ namespace VoskKimiBridge
             string? autoLang = null;
             if (mode == DictationMode.RuToEn)
             {
-                b = b.WithLanguage("ru").WithTranslate();
+                b = b.WithLanguage("ru").WithTranslate()
+                     .WithPrompt("Translate to English. Omit filler words: well, you know, like, basically, actually.");
                 Program.Log("Режим RU→EN: принудительный русский вход + перевод на английский.");
             }
             else
@@ -721,6 +722,7 @@ namespace VoskKimiBridge
         // потока, поэтому вызов через BeginInvoke в UI-поток формы.
         private void PushToClipboard(string phrase)
         {
+            phrase = CleanFillers(phrase);
             phrase = FixTerms(phrase);
             _sessionText.Append(phrase).Append(' ');
             var all = _sessionText.ToString();
@@ -730,6 +732,42 @@ namespace VoskKimiBridge
                 catch (Exception ex) { Program.Log($"ОШИБКА буфера: {ex.Message}"); }
             });
             Notify("Распознано", phrase);
+        }
+
+        // Очистка распознанной речи от слов-паразитов. Консервативно:
+        // вырезаем только явные случаи, чтобы не сломать осмысленные слова
+        // («это» в «это важно» остаётся, висящее «это» перед паузой уходит).
+        private static string CleanFillers(string text)
+        {
+            // Паразиты в начале предложения: «Ну, …», «Вот, …».
+            text = Regex.Replace(text, @"(^|[.…!?]\s+)ну[,\s]+", "$1", RegexOptions.IgnoreCase);
+            text = Regex.Replace(text, @"(^|[.…!?]\s+)вот[,\s]+", "$1", RegexOptions.IgnoreCase);
+            // Паразиты в любой позиции (сначала длинные формы!).
+            string[] fillers =
+            {
+                "короче говоря", "как бы", "типа того",
+                "собственно говоря", "вообще говоря", "на самом деле",
+                "короче", "типа", "собственно", "вообще-то",
+                "в общем-то", "в общем", "слушайте", "слушай",
+                "you know", "basically",
+            };
+            foreach (var f in fillers)
+                text = Regex.Replace(text, $@"(?<![\w]){Regex.Escape(f)}(?![\w])", "",
+                    RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
+            // Одиночное «это» как пауза: стоит перед знаком препинания
+            // или в конце фразы. Подряд идущие «это» тоже убираем.
+            text = Regex.Replace(text, @"(?<![\w])это(?=[,.…!?)»]|$)", "", RegexOptions.IgnoreCase);
+            text = Regex.Replace(text, @"(?<![\w])это\s+(?=(это[\s,.…!?]))", "", RegexOptions.IgnoreCase);
+            // Хвосты после вырезания: пробелы, двойные запятые, висячие знаки.
+            text = Regex.Replace(text, @"\s{2,}", " ");
+            text = Regex.Replace(text, @"\s+([,.…!?])", "$1");
+            text = Regex.Replace(text, @"([,;])\1+", "$1");
+            text = text.Trim(' ', ',', ';', '…');
+            if (text.StartsWith(", ")) text = text[2..];
+            // Если фраза начиналась с паразита — поднимаем заглавную букву.
+            if (text.Length > 1 && char.IsLower(text[0]) && text[0] >= 'а' && text[0] <= 'я')
+                text = char.ToUpperInvariant(text[0]) + text[1..];
+            return text;
         }
 
         // Словарь технических терминов: VosK пишет их русскими буквами
