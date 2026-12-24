@@ -169,18 +169,24 @@ namespace VoskKimiBridge
         private const uint SWP_NOACTIVATE = 0x0010;
         private const uint SWP_SHOWWINDOW = 0x0040;
 
+        // Режим диктовки: Auto — язык как слышно (ru->ru, en->en);
+        // RuToEn — говорим по-русски, в буфер уходит перевод на английский.
+        private enum DictationMode { Auto, RuToEn }
+        private DictationMode _mode = DictationMode.Auto;
+        private Button? _translateButton;
+
         public BridgeForm(Model model)
         {
             _model = model;
 
-            // Плавающая мини-панель с кнопкой — работает даже когда
+            // Плавающая мини-панель с кнопками — работает даже когда
             // клавиатурный ввод не доходит до системы (VM-режимы).
             Text = "VoskKimiBridge";
             FormBorderStyle = FormBorderStyle.FixedToolWindow;
             ShowInTaskbar = false;
             TopMost = true;
             StartPosition = FormStartPosition.Manual;
-            Size = new Size(210, 62);
+            Size = new Size(420, 62);
             // Позиция: сохранённая пользователем (перетаскиванием), иначе
             // правый нижний угол рабочей области.
             var area = (Screen.PrimaryScreen ?? Screen.AllScreens[0]).WorkingArea;
@@ -188,14 +194,29 @@ namespace VoskKimiBridge
             _loadingPos = false;
             Move += (_, _) => { if (!_loadingPos) SaveButtonPosition(); };
 
+            var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2 };
+            layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+            layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+
             _micButton = new Button
             {
                 Dock = DockStyle.Fill,
-                Text = "🎤 Микрофон: ВЫКЛ",
-                Font = new Font("Segoe UI", 12, FontStyle.Bold)
+                Text = "🎤 RU/EN",
+                Font = new Font("Segoe UI", 11, FontStyle.Bold)
             };
-            _micButton.Click += (_, _) => ToggleMicrophone();
-            Controls.Add(_micButton);
+            _micButton.Click += (_, _) => ToggleMicrophone(DictationMode.Auto);
+
+            _translateButton = new Button
+            {
+                Dock = DockStyle.Fill,
+                Text = "🎤 RU→EN",
+                Font = new Font("Segoe UI", 11, FontStyle.Bold)
+            };
+            _translateButton.Click += (_, _) => ToggleMicrophone(DictationMode.RuToEn);
+
+            layout.Controls.Add(_micButton, 0, 0);
+            layout.Controls.Add(_translateButton, 1, 0);
+            Controls.Add(layout);
 
             // Обычный TopMost иногда проигрывает другим поверх-окнам.
             // Раз в секунду принудительно возвращаем кнопку на самый верх.
@@ -254,8 +275,12 @@ namespace VoskKimiBridge
                     && int.TryParse(parts[0], out int x)
                     && int.TryParse(parts[1], out int y))
                 {
+                    // Проверяем не только левый верхний угол, но и что всё
+                    // окно влезает в экраны (окно могло стать шире, чем
+                    // при сохранении позиции).
                     var vs = SystemInformation.VirtualScreen;
-                    if (x >= vs.Left && y >= vs.Top && x < vs.Right && y < vs.Bottom)
+                    if (x >= vs.Left && y >= vs.Top
+                        && x + Width <= vs.Right && y + Height <= vs.Bottom)
                     {
                         _loadingPos = true; // Move при установке Location не пишет файл
                         return new Point(x, y);
@@ -282,9 +307,22 @@ namespace VoskKimiBridge
 
         private void UpdateMicButton()
         {
-            if (_micButton == null) return;
-            _micButton.Text = _listening ? "🎤 Микрофон: ВКЛ — выкл." : "🎤 Микрофон: ВЫКЛ — вкл.";
-            _micButton.BackColor = _listening ? Color.MistyRose : Color.LightGreen;
+            UpdateModeButton(_micButton, DictationMode.Auto, "RU/EN");
+            UpdateModeButton(_translateButton, DictationMode.RuToEn, "RU→EN");
+        }
+
+        private void UpdateModeButton(Button? btn, DictationMode mode, string label)
+        {
+            if (btn == null) return;
+            bool active = _mode == mode;
+            btn.Text = active
+                ? $"🎤 {label}: {(_listening ? "ВКЛ" : "вкл.")}"
+                : $"🎤 {label}";
+            // Активный режим подсвечен: зелёный (готов) / розовый (пишет).
+            // Неактивный — серый.
+            btn.BackColor = !active ? Color.LightGray
+                : _listening ? Color.MistyRose : Color.LightGreen;
+            btn.Font = new Font(btn.Font, active ? FontStyle.Bold : FontStyle.Regular);
         }
 
         // Значок в трее: уведомления + переключение мышью (двойной клик),
@@ -358,7 +396,7 @@ namespace VoskKimiBridge
                         // ВАЖНО: только через UI-поток! Прямой вызов из потока
                         // хука гонялся с аудио-колбэком и ронял libvosk
                         // (access violation, краш процесса).
-                        BeginInvoke(new Action(ToggleMicrophone));
+                        BeginInvoke(new Action(() => ToggleMicrophone()));
                     }
                     return (IntPtr)1; // поглощаем клавишу, в приложения она не уходит
                 }
@@ -366,7 +404,7 @@ namespace VoskKimiBridge
             return CallNextHookEx(_hook, nCode, wParam, lParam);
         }
 
-        private void ToggleMicrophone()
+        private void ToggleMicrophone(DictationMode? forceMode = null)
         {
             if (_listening)
             {
@@ -379,6 +417,7 @@ namespace VoskKimiBridge
                 return;
             }
 
+            _mode = forceMode ?? DictationMode.Auto;
             _recognizer = new VoskRecognizer(_model, 16000f);
             _waveIn = new WaveInEvent
             {
@@ -393,13 +432,16 @@ namespace VoskKimiBridge
             _sessionPcm = new MemoryStream(); // и сырой PCM для Whisper тоже
             _sessionHeardSpeech = false;
             _sessionId++;
-            Program.Log("Микрофон: ВКЛ — говорите");
+            Program.Log($"Микрофон: ВКЛ — говорите (режим: {ModeName(_mode)})");
             if (_tray != null) _tray.Text = "VoskKimiBridge — микрофон ВКЛ";
             UpdateTrayMenuText();
             UpdateMicButton();
             Notify("VoskKimiBridge", "Микрофон включён — говорите", ToolTipIcon.Info, 2000);
             BeepSignal(true);
         }
+
+        private static string ModeName(DictationMode m) =>
+            m == DictationMode.RuToEn ? "RU→EN (перевод)" : "RU/EN (авто)";
 
         private void StopMicrophone()
         {
@@ -457,8 +499,10 @@ namespace VoskKimiBridge
             }
 
             var sid = _sessionId;
+            var mode = _mode;
             _whisperTranscribing = true;
-            Notify("VoskKimiBridge", "Распознаю (Whisper)…", ToolTipIcon.Info, 2000);
+            Notify("VoskKimiBridge", mode == DictationMode.RuToEn
+                ? "Перевожу (RU→EN)…" : "Распознаю (Whisper)…", ToolTipIcon.Info, 2000);
             Task.Run(async () =>
             {
                 try
@@ -476,7 +520,7 @@ namespace VoskKimiBridge
                     string? text = null;
                     try
                     {
-                        text = await TranscribeWhisper(factory, samples, prompt);
+                        text = await TranscribeWhisper(factory, samples, prompt, mode);
                     }
                     catch (Exception ex1)
                     {
@@ -486,7 +530,7 @@ namespace VoskKimiBridge
                         Program.Log($"ОШИБКА Whisper: {ex1.Message} — пересоздаю фабрику и пробую ещё раз.");
                         var rebuilt = RebuildWhisperFactory();
                         if (rebuilt != null)
-                            text = await TranscribeWhisper(rebuilt, samples, prompt);
+                            text = await TranscribeWhisper(rebuilt, samples, prompt, mode);
                     }
 
                     if (text == null)
@@ -520,23 +564,31 @@ namespace VoskKimiBridge
 
         // Один прогон Whisper по готовым сэмплам. Бросает исключение при
         // сбое нативной части — вызывающий код решает, повторять ли.
-        // Язык определяем АКУСТИЧЕСКИ самим Whisper, ограничив кандидатов
-        // ru/en: надёжно и без сюрпризов полного авто-детекта (который на
-        // русской речи ошибался и переводил её). Русская речь пишется
-        // по-русски, английская — по-английски, без перевода.
-        private static async Task<string> TranscribeWhisper(WhisperFactory factory, float[] samples, string? prompt)
+        // Auto: язык определяем АКУСТИЧЕСКИ самим Whisper, ограничив
+        // кандидатов ru/en — русская речь пишется по-русски, английская —
+        // по-английски, без перевода.
+        // RuToEn: говорим по-русски — Whisper переводит на английский.
+        private static async Task<string> TranscribeWhisper(WhisperFactory factory, float[] samples, string? prompt, DictationMode mode)
         {
-            string lang;
-            using (var detector = factory.CreateBuilder().Build())
+            var b = factory.CreateBuilder();
+            string? autoLang = null;
+            if (mode == DictationMode.RuToEn)
             {
-                var detection = detector.DetectLanguageWithProbability(samples, new[] { "ru", "en" });
-                lang = detection.language ?? "ru";
-                Program.Log($"Whisper определил язык: {lang} ({detection.probability:P0})");
+                b = b.WithLanguage("ru").WithTranslate();
+                Program.Log("Режим RU→EN: принудительный русский вход + перевод на английский.");
             }
-
-            var b = factory.CreateBuilder().WithLanguage(lang);
-            // Русский промпт (термины словаря) даём только для русских сессий.
-            if (lang == "ru" && !string.IsNullOrEmpty(prompt))
+            else
+            {
+                using (var detector = factory.CreateBuilder().Build())
+                {
+                    var detection = detector.DetectLanguageWithProbability(samples, new[] { "ru", "en" });
+                    autoLang = detection.language ?? "ru";
+                    Program.Log($"Whisper определил язык: {autoLang} ({detection.probability:P0})");
+                    b = b.WithLanguage(autoLang);
+                }
+            }
+            // Русский промпт (термины словаря) — только для русских сессий.
+            if (autoLang == "ru" && !string.IsNullOrEmpty(prompt))
                 b = b.WithPrompt(prompt);
             var sb = new StringBuilder();
             using (var proc = b.Build())
