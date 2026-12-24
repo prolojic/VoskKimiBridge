@@ -186,7 +186,7 @@ namespace VoskKimiBridge
             ShowInTaskbar = false;
             TopMost = true;
             StartPosition = FormStartPosition.Manual;
-            Size = new Size(420, 62);
+            Size = new Size(320, 68);
             // Позиция: сохранённая пользователем (перетаскиванием), иначе
             // правый нижний угол рабочей области.
             var area = (Screen.PrimaryScreen ?? Screen.AllScreens[0]).WorkingArea;
@@ -201,16 +201,16 @@ namespace VoskKimiBridge
             _micButton = new Button
             {
                 Dock = DockStyle.Fill,
-                Text = "🎤 RU/EN",
-                Font = new Font("Segoe UI", 11, FontStyle.Bold)
+                Text = "RU/EN",
+                Font = new Font("Segoe UI", 10, FontStyle.Bold)
             };
             _micButton.Click += (_, _) => ToggleMicrophone(DictationMode.Auto);
 
             _translateButton = new Button
             {
                 Dock = DockStyle.Fill,
-                Text = "🎤 RU→EN",
-                Font = new Font("Segoe UI", 11, FontStyle.Bold)
+                Text = "RU→EN",
+                Font = new Font("Segoe UI", 10, FontStyle.Bold)
             };
             _translateButton.Click += (_, _) => ToggleMicrophone(DictationMode.RuToEn);
 
@@ -315,9 +315,7 @@ namespace VoskKimiBridge
         {
             if (btn == null) return;
             bool active = _mode == mode;
-            btn.Text = active
-                ? $"🎤 {label}: {(_listening ? "ВКЛ" : "вкл.")}"
-                : $"🎤 {label}";
+            btn.Text = active ? $"{label}: {(_listening ? "ВКЛ" : "вкл.")}" : label;
             // Активный режим подсвечен: зелёный (готов) / розовый (пишет).
             // Неактивный — серый.
             btn.BackColor = !active ? Color.LightGray
