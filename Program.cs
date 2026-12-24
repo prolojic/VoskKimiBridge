@@ -67,7 +67,7 @@ namespace VoskKimiBridge
             return @"C:\Users\vm1\vosk-kimi\models\ggml-large-v3.bin";
         }
 
-        private static readonly string ModelPath =
+        internal static readonly string ModelPath =
             ResolveModelPath(@"C:\Users\vm1\vosk-kimi\models\vosk-model-ru-0.42", "vosk-model-ru-0.42");
         internal static readonly string WhisperModelPath = ResolveWhisperModelPath();
         private static readonly string LogPath = Path.Combine(
@@ -90,16 +90,12 @@ namespace VoskKimiBridge
                 return;
 
             Log("=== Старт моста ===");
-            Log("Загрузка модели (1-3 минуты)...");
             Vosk.Vosk.SetLogLevel(-1);
 
-            var sw = System.Diagnostics.Stopwatch.StartNew();
-            var model = new Model(ModelPath);
-            sw.Stop();
-            Log($"Модель загружена за {sw.Elapsed.TotalSeconds:F1} сек.");
-
+            // Модель Vosk грузится В ФОНЕ внутри формы — мост поднимается
+            // за секунды и готов к диктовке почти сразу (Whisper ~5 с).
             ApplicationConfiguration.Initialize();
-            Application.Run(new BridgeForm(model));
+            Application.Run(new BridgeForm());
         }
 
         internal static void Log(string message)
@@ -134,7 +130,10 @@ namespace VoskKimiBridge
             public IntPtr dwExtraInfo;
         }
 
-        private readonly Model _model;
+        // Модель Vosk нужна только для промежуточной индикации и
+        // анти-галлюцинационного фильтра; грузится в фоне. Пока не готова —
+        // диктовка работает без индикации, финальный текст делает Whisper.
+        private Model? _model;
         private NotifyIcon? _tray;
         private Button? _micButton;
         private WaveInEvent? _waveIn;
@@ -161,6 +160,8 @@ namespace VoskKimiBridge
         // тишине склонен к галлюцинациям («Продолжение следует…») —
         // если Vosk ничего не слышал, Whisper не вызываем вообще.
         private bool _sessionHeardSpeech;
+        // Работал ли Vosk в текущей сессии (модель могла ещё грузиться).
+        private bool _sessionVoskActive;
 
         // Константы SetWindowPos: окно всегда поверх остальных.
         private static readonly IntPtr HWND_TOPMOST = new(-1);
@@ -175,10 +176,8 @@ namespace VoskKimiBridge
         private DictationMode _mode = DictationMode.Auto;
         private Button? _translateButton;
 
-        public BridgeForm(Model model)
+        public BridgeForm()
         {
-            _model = model;
-
             // Плавающая мини-панель с кнопками — работает даже когда
             // клавиатурный ввод не доходит до системы (VM-режимы).
             Text = "VoskKimiBridge";
@@ -223,8 +222,29 @@ namespace VoskKimiBridge
             _topmostTimer.Tick += (_, _) => KeepOnTop();
             _topmostTimer.Start();
 
-            Load += (_, _) => { CreateTrayIcon(); InstallHook(); KeepOnTop(); InitWhisperInBackground(); };
+            Load += (_, _) => { CreateTrayIcon(); InstallHook(); KeepOnTop(); InitWhisperInBackground(); InitVoskInBackground(); };
             FormClosed += (_, _) => Cleanup();
+        }
+
+        // Vosk грузится в фоне: окно и Whisper стартуют за секунды,
+        // диктовка доступна почти сразу. До готовности Vosk промежуточная
+        // индикация не работает — только финальный Whisper.
+        private void InitVoskInBackground()
+        {
+            Task.Run(() =>
+            {
+                try
+                {
+                    var sw = System.Diagnostics.Stopwatch.StartNew();
+                    var model = new Model(Program.ModelPath);
+                    lock (_recLock) { _model = model; }
+                    Program.Log($"Vosk готов за {sw.Elapsed.TotalSeconds:F0} с (фоновая загрузка)");
+                }
+                catch (Exception ex)
+                {
+                    Program.Log($"Vosk НЕ загрузился (будет только Whisper): {ex.Message}");
+                }
+            });
         }
 
         // Whisper грузится в фоне: не задерживает старт окна, а к первой
@@ -416,7 +436,15 @@ namespace VoskKimiBridge
             }
 
             _mode = forceMode ?? DictationMode.Auto;
-            _recognizer = new VoskRecognizer(_model, 16000f);
+            // Vosk мог ещё не догрузиться (фоновая загрузка) — тогда
+            // сессия идёт без промежуточной индикации, только Whisper.
+            lock (_recLock)
+            {
+                _recognizer = _model != null ? new VoskRecognizer(_model, 16000f) : null;
+                _sessionVoskActive = _recognizer != null;
+                if (_recognizer == null)
+                    Program.Log("Vosk ещё грузится — индикация в этой сессии отключена.");
+            }
             _waveIn = new WaveInEvent
             {
                 WaveFormat = new WaveFormat(16000, 16, 1),
@@ -480,6 +508,12 @@ namespace VoskKimiBridge
             }
             Program.Log($"Сессия завершена, аудиобуферов: {_bufferCount}, PCM: {pcm.Length / 32000.0:F1} с");
             _bufferCount = 0;
+
+            // Если Vosk в сессии не работал (модель догружалась) — решаем
+            // по длительности: от 2 с аудио считаем, что речь была. От
+            // галлюцинаций страхуют no-speech фильтр и чёрный список.
+            if (!_sessionVoskActive && pcm.Length >= 32000)
+                _sessionHeardSpeech = true;
 
             // === Финальное распознавание — Whisper (точнее Vosk) ===
             // Не вызываем Whisper, если Vosk не слышал речи (тишина/шум —
@@ -568,7 +602,8 @@ namespace VoskKimiBridge
         // RuToEn: говорим по-русски — Whisper переводит на английский.
         private static async Task<string> TranscribeWhisper(WhisperFactory factory, float[] samples, string? prompt, DictationMode mode)
         {
-            var b = factory.CreateBuilder();
+            var b = factory.CreateBuilder()
+                .WithSuppressRegex(@"продолжение следует|субтитры создал|подписи создал|ставьте лайк|спасибо за просмотр");
             string? autoLang = null;
             if (mode == DictationMode.RuToEn)
             {
@@ -683,20 +718,22 @@ namespace VoskKimiBridge
         {
             lock (_recLock)
             {
-                if (!_listening || _recognizer == null)
+                if (!_listening)
                     return;
 
                 try
                 {
                     // Сырой PCM копируем под _recLock — StopMicrophone
                     // забирает его после того же лока, гонки нет.
+                    // Идёт это ВСЕГДА, даже если Vosk ещё не догрузился:
+                    // Whisper получит аудио в любом случае.
                     _sessionPcm.Write(e.Buffer, 0, e.BytesRecorded);
 
                     _bufferCount++;
                     if (_bufferCount % 50 == 0)
                         Program.Log($"Аудио идёт: {_bufferCount} буферов"); // ~5 сек речи
 
-                    if (_recognizer.AcceptWaveform(e.Buffer, e.BytesRecorded))
+                    if (_recognizer != null && _recognizer.AcceptWaveform(e.Buffer, e.BytesRecorded))
                     {
                         // Промежуточный текст Vosk — только индикация.
                         // В буфер обмена попадает финальный результат Whisper.
@@ -862,7 +899,7 @@ namespace VoskKimiBridge
                 UnhookWindowsHookEx(_hook);
                 _hook = IntPtr.Zero;
             }
-            _model.Dispose();
+            try { _model?.Dispose(); } catch { }
         }
 
         // Сумма уверенностей и число слов из JSON результата Vosk
